@@ -81,6 +81,11 @@
     //  3) LINEの中(LIFF)・Safari: LINEの本人証明書で送る(rm-auth.js)
     let mode = "liff";
     let current = null, busy = false;
+    // 場所が2つ以上ある人(久保田さん): 出勤のときに位置(GPS)を取り、GASが決める(2026-12-18)。
+    // 倉庫の近くなら倉庫、それ以外はどこでも店舗(店舗の用事で外にいることがあるため)。
+    // 「場所を選ぶ」ボタンは、位置が取れない(粗すぎる)・GPSを使わない設定のときだけ出す。
+    // 位置は「出勤」を押した瞬間に1回だけ取り、ほかの時は取らない。
+    let askPlace = false;
     function tick() {
       const d = new Date();
       document.getElementById("clock").textContent = d.getHours() + ":" + String(d.getMinutes()).padStart(2, "0");
@@ -118,7 +123,9 @@
       st.className = "state " + s.state;
       st.textContent = s.stateLabel + (s.place && s.places.length > 1 ? "(" + s.place + ")" : "");
       const pl = document.getElementById("places");
-      if (s.places.length > 1 && s.state === "off") {
+      if (s.needPlace) askPlace = true;
+      if (s.state !== "off") askPlace = false;
+      if (s.places.length > 1 && s.state === "off" && (!s.gps || askPlace)) {
         const keep = (pl.querySelector("input:checked") || {}).value;
         pl.innerHTML = s.places.map(function (p) {
           return '<label class="' + (keep === p ? "on" : "") + '"><input type="radio" name="place" value="' + p + '"' + (keep === p ? " checked" : "") + '><span>' + p + '</span></label>';
@@ -128,7 +135,7 @@
         pl.style.display = "flex";
       } else { pl.style.display = "none"; }
       setButtons(s);
-      msg.className = "msg ok"; msg.textContent = s.message || "";
+      msg.className = s.needPlace ? "msg ng" : "msg ok"; msg.textContent = s.message || "";
       const ul = document.getElementById("today");
       ul.innerHTML = s.today.length ? s.today.map(function (e) {
         return "<li><span>" + e.kind + (e.place && s.places.length > 1 ? "(" + e.place + ")" : "") + "</span><b>" + e.time + "</b></li>"; }).join("")
@@ -144,14 +151,38 @@
     function punch(kind) {
       if (busy || !current) return;
       let place = "";
-      if (kind === "出勤" && current.places.length > 1) {
+      const choose = kind === "出勤" && current.places.length > 1 && (!current.gps || askPlace);
+      if (choose) {
         const c = document.querySelector("#places input:checked");
         if (!c) { const m = document.getElementById("msg"); m.className = "msg ng"; m.textContent = "先に働く場所を選んでください"; return; }
         place = c.value;
       }
       busy = true; setButtons(current);
-      const m = document.getElementById("msg"); m.className = "msg"; m.textContent = "記録しています…";
+      const m = document.getElementById("msg"); m.className = "msg";
+      if (kind === "出勤" && current.places.length > 1 && current.gps && !choose) {
+        m.textContent = "場所を確かめています…";
+        getGeo(function (geo) {
+          if (!geo) { askPlace = true; render(Object.assign({}, current, { needPlace: true,
+            message: "位置が取れませんでした。働く場所を選んで、もう一度「出勤」を押してください。" })); return; }
+          m.textContent = "記録しています…";
+          call({ action: "punch", kind: kind, place: "", geo: geo }, render);
+        });
+        return;
+      }
+      m.textContent = "記録しています…";
       call({ action: "punch", kind: kind, place: place }, render);
+    }
+    // 今の位置を1回だけ取る(取れなければ null)。10秒で諦める。
+    function getGeo(done) {
+      if (!navigator.geolocation) { done(null); return; }
+      let fin = false;
+      const t = setTimeout(function () { if (!fin) { fin = true; done(null); } }, 12000);
+      navigator.geolocation.getCurrentPosition(function (p) {
+        if (fin) return; fin = true; clearTimeout(t);
+        done({ lat: p.coords.latitude, lng: p.coords.longitude, acc: p.coords.accuracy });
+      }, function () {
+        if (fin) return; fin = true; clearTimeout(t); done(null);
+      }, { enableHighAccuracy: true, timeout: 10000, maximumAge: 60000 });
     }
     function showLink(html, color, withClose) {
       document.getElementById("punchArea").style.display = "none";
